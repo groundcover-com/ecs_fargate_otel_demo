@@ -1,0 +1,15 @@
+fastapi==0.141.1
+uvicorn==0.52.4
+requests==2.32.5
+
+# OpenTelemetry SDK and OTLP/HTTP exporters.
+# Core SDK and instrumentation packages version independently: core is 1.x,
+# instrumentation is 0.<core-minor>b0. Keep the pairing below in sync.
+opentelemetry-sdk==1.44.0
+opentelemetry-exporter-otlp-proto-http==1.44.0
+opentelemetry-instrumentation-fastapi==0.65b0
+opentelemetry-instrumentation-requests==0.65b0
+
+# Provides the aws_ecs resource detector, which reads the ECS task metadata
+# endpoint v4 to populate aws.ecs.* resource attributes.
+opentelemetry-sdk-extension-aws==2.1.0

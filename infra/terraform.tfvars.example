@@ -1,0 +1,50 @@
+# Copy to terraform.tfvars and fill in. terraform.tfvars is gitignored.
+#
+# Create the Secrets Manager entries without passing their values through
+# Terraform:
+#   ./scripts/store-groundcover-secret.sh
+# That script writes only their ARNs to secret.auto.tfvars (gitignored).
+
+# --- required --------------------------------------------------------------
+
+# From groundcover: Settings > Ingestion Keys. Scheme included, no trailing
+# path. The collector appends /v1/traces, /v1/logs and /v1/metrics itself.
+groundcover_otlp_endpoint = "https://<your-byoc-endpoint>"
+
+# Must point to a secret containing only the Third Party ingestion key.
+# Normally written by scripts/store-groundcover-secret.sh.
+# groundcover_ingestion_key_secret_arn = "arn:aws:secretsmanager:..."
+
+# --- commonly adjusted -----------------------------------------------------
+
+aws_region  = "us-east-1"
+aws_profile = "default" # saml2aws writes into the default profile
+
+# Shown as env and cluster in groundcover.
+gc_env_name     = "ecs-otel-test"
+gc_cluster_name = "ecs-fargate-otel-test"
+
+# Leave empty to lock gateway ingress to the public IP of the machine running
+# Terraform. Set explicitly if you are behind a changing NAT.
+# allowed_ingress_cidrs = ["203.0.113.10/32"]
+
+# ARM64 is cheaper and builds natively on Apple Silicon.
+fargate_cpu_architecture = "ARM64"
+
+# Task size is shared by the app and the collector sidecar.
+task_cpu    = 512
+task_memory = 1024
+
+# --- optional --------------------------------------------------------------
+
+# Keep every trace while validating. For volume tests:
+#   otel_traces_sampler     = "parentbased_traceidratio"
+#   otel_traces_sampler_arg = "0.1"
+otel_traces_sampler = "always_on"
+
+# Set to "debug" when diagnosing export failures to groundcover.
+collector_log_level = "info"
+
+# Approach 2 fallback: strips the sidecar from the gateway and exports OTLP
+# straight to groundcover. Leave false for the sidecar test.
+enable_direct_otlp_smoke_test = false

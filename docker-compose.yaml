@@ -1,0 +1,84 @@
+# Local verification of the four-service topology and the three-hop trace.
+#
+#   docker compose up --build -d
+#   curl -s localhost:8000/checkout | jq
+#   docker compose logs collector | grep -c '"name": "GET /process"'
+#
+# The collector here is a single shared container using otel/local-collector.yaml
+# with a debug exporter. On ECS each task gets its own sidecar instead; that is
+# a task-definition concern, not an application concern, which is exactly the
+# point being demonstrated.
+
+x-app-base: &app-base
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+  image: fargate-otel-sample:local
+  restart: unless-stopped
+  depends_on:
+    collector:
+      condition: service_healthy
+
+x-app-env: &app-env
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://collector:4318
+  OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+  # Short interval so metrics show up quickly while poking at it by hand.
+  OTEL_METRIC_EXPORT_INTERVAL: "5000"
+  OTEL_WAIT_FOR_HOSTPORT: collector:4318
+  OTEL_WAIT_TIMEOUT_SECONDS: "30"
+  GC_ENV_NAME: local-compose
+  GC_CLUSTER: local-docker-compose
+  GC_SOURCE: docker-compose
+  GC_ENV_TYPE: vm
+  DEPLOYMENT_ENVIRONMENT: local
+  OTEL_APPROACH: local-shared-collector
+  LOG_LEVEL: INFO
+
+services:
+  collector:
+    image: otel/opentelemetry-collector-contrib:0.154.0
+    command: ["--config=/etc/otel/local-collector.yaml"]
+    volumes:
+      - ./otel:/etc/otel:ro
+    ports:
+      - "13133:13133"
+    healthcheck:
+      # The contrib image is distroless, so probe from the host side instead of
+      # with a command inside the container.
+      test: ["CMD", "/otelcol-contrib", "--version"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  gateway:
+    <<: *app-base
+    environment:
+      <<: *app-env
+      SERVICE_ROLE: gateway
+      OTEL_SERVICE_NAME: fargate-python-gateway
+      DOWNSTREAM_ORDERS_URL: http://orders:8000
+    ports:
+      - "8000:8000"
+
+  orders:
+    <<: *app-base
+    environment:
+      <<: *app-env
+      SERVICE_ROLE: orders
+      OTEL_SERVICE_NAME: fargate-python-orders
+      DOWNSTREAM_INVENTORY_URL: http://inventory:8000
+      DOWNSTREAM_PAYMENTS_URL: http://payments:8000
+
+  inventory:
+    <<: *app-base
+    environment:
+      <<: *app-env
+      SERVICE_ROLE: inventory
+      OTEL_SERVICE_NAME: fargate-python-inventory
+
+  payments:
+    <<: *app-base
+    environment:
+      <<: *app-env
+      SERVICE_ROLE: payments
+      OTEL_SERVICE_NAME: fargate-python-payments

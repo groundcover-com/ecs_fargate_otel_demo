@@ -1,0 +1,160 @@
+# OpenTelemetry Collector config for the per-task sidecar (Approach 1).
+#
+# Delivered to the container as an environment variable rather than a file or a
+# custom image, using the collector's env confmap provider:
+#     command: ["--config=env:OTEL_CONFIG"]
+# Terraform reads this file verbatim and sets it as OTEL_CONFIG. That keeps the
+# upstream collector image unmodified while still versioning the config in git.
+#
+# Environment variables consumed at collector start-up:
+#   GROUNDCOVER_OTLP_ENDPOINT  https://<your-byoc-endpoint>
+#   GROUNDCOVER_API_KEY        Third Party ingestion key, from Secrets Manager
+#   GC_SERVICE_NAME            workload name for signals that carry no resource
+#   GC_ENV_NAME, GC_CLUSTER    groundcover env and cluster fields
+#   COLLECTOR_MEMORY_LIMIT_MIB, COLLECTOR_MEMORY_SPIKE_MIB
+#   ECS_CONTAINER_METADATA_URI_V4  injected automatically by ECS Fargate
+
+receivers:
+  otlp:
+    protocols:
+      # Defaults to loopback on purpose. Containers in an awsvpc task share a
+      # network namespace, so the app reaches the sidecar over 127.0.0.1 while
+      # the OTLP receiver stays off the task ENI entirely. No security group
+      # rule can accidentally expose it.
+      #
+      # OTLP_BIND_HOST exists only so this exact config can be reused from
+      # docker compose, where the collector is a separate container and must
+      # bind 0.0.0.0. On ECS it is left unset.
+      grpc:
+        endpoint: ${env:OTLP_BIND_HOST:-127.0.0.1}:4317
+      http:
+        endpoint: ${env:OTLP_BIND_HOST:-127.0.0.1}:4318
+
+  # Reads the ECS Task Metadata Endpoint v4 to produce genuine task and
+  # container resource metrics. This is the one signal the sidecar pattern can
+  # collect that neither direct OTLP nor a central collector can, because the
+  # metadata endpoint is only reachable from inside the task.
+  # Requires Fargate platform version 1.4.0 or later.
+  awsecscontainermetrics:
+    collection_interval: 20s
+
+processors:
+  # First in every pipeline so backpressure is applied before data is buffered.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: ${env:COLLECTOR_MEMORY_LIMIT_MIB:-180}
+    spike_limit_mib: ${env:COLLECTOR_MEMORY_SPIKE_MIB:-50}
+
+  # Adds cloud.*, aws.ecs.* and container.* attributes from the task metadata
+  # endpoint. override:false means attributes the app already set win.
+  resource_detection/ecs:
+    detectors: [env, ecs]
+    timeout: 5s
+    override: false
+
+  # groundcover derives its workload, env, cluster and source fields from these
+  # resource attributes. `insert` only fills gaps, so the app's own values are
+  # preserved and the awsecscontainermetrics pipeline (which has no app
+  # resource of its own) still gets attributed correctly.
+  resource/groundcover:
+    attributes:
+      - key: service.name
+        value: ${env:GC_SERVICE_NAME}
+        action: insert
+      - key: env_name
+        value: ${env:GC_ENV_NAME}
+        action: insert
+      - key: cluster
+        value: ${env:GC_CLUSTER}
+        action: insert
+      - key: source
+        value: aws-ecs-fargate
+        action: insert
+      - key: gc_env_type
+        value: ecs
+        action: insert
+      - key: app.otel.approach
+        value: sidecar-collector
+        action: insert
+
+  # Keep task-level and container-level resource metrics. Container-level is
+  # retained deliberately: it is what lets you measure the app container and
+  # the collector sidecar separately and answer "what does the sidecar cost".
+  filter/ecs_metrics:
+    metrics:
+      include:
+        match_type: regexp
+        metric_names:
+          - ^ecs\.task\..*
+          - ^container\..*
+
+  batch:
+    timeout: 5s
+    send_batch_size: 512
+    send_batch_max_size: 1024
+
+exporters:
+  otlp_http/groundcover:
+    endpoint: ${env:GROUNDCOVER_OTLP_ENDPOINT}
+    headers:
+      # Auth only. Identity is carried by resource attributes, because
+      # groundcover lets headers override resource attributes and a header here
+      # would flatten every service into a single workload.
+      apikey: ${env:GROUNDCOVER_API_KEY}
+    compression: gzip
+    timeout: 30s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      queue_size: 1000
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 300s
+
+extensions:
+  # Also loopback-only. Nothing outside the task probes this; the app's
+  # entrypoint waits on the OTLP port instead, since the distroless collector
+  # image has no shell for an ECS healthCheck command.
+  health_check:
+    endpoint: 127.0.0.1:13133
+
+service:
+  extensions: [health_check]
+  telemetry:
+    logs:
+      level: ${env:COLLECTOR_LOG_LEVEL:-info}
+      encoding: json
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors:
+        [memory_limiter, resource_detection/ecs, resource/groundcover, batch]
+      exporters: [otlp_http/groundcover]
+
+    metrics:
+      receivers: [otlp]
+      processors:
+        [memory_limiter, resource_detection/ecs, resource/groundcover, batch]
+      exporters: [otlp_http/groundcover]
+
+    # Separate pipeline so the metric filter applies only to ECS resource
+    # metrics and never drops the application's own counters and histograms.
+    metrics/ecs:
+      receivers: [awsecscontainermetrics]
+      processors:
+        [
+          memory_limiter,
+          filter/ecs_metrics,
+          resource_detection/ecs,
+          resource/groundcover,
+          batch,
+        ]
+      exporters: [otlp_http/groundcover]
+
+    logs:
+      receivers: [otlp]
+      processors:
+        [memory_limiter, resource_detection/ecs, resource/groundcover, batch]
+      exporters: [otlp_http/groundcover]

@@ -1,0 +1,16 @@
+.git
+.gitignore
+.venv
+__pycache__
+*.pyc
+
+.terraform
+*.tfstate
+*.tfstate.*
+*.tfvars
+
+outputs
+scripts
+docker-compose.yaml
+README.md
+agents.md
