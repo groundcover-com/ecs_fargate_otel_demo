@@ -1,6 +1,6 @@
 fastapi==0.141.1
 uvicorn==0.52.4
-requests==2.32.5
+requests==2.33.0
 
 # OpenTelemetry SDK and OTLP/HTTP exporters.
 # Core SDK and instrumentation packages version independently: core is 1.x,
